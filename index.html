@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Bananacam Ultra AI</title>
+
+<script src="https://cdn.tailwindcss.com"></script>
+
+<!-- TensorFlow + Models -->
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.10.0"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd"></script>
+
+<!-- Face API -->
+<script defer src="https://cdn.jsdelivr.net/npm/face-api.js"></script>
+
+<style>
+body { margin:0; background:black; overflow:hidden; }
+video, canvas { position:absolute; width:100%; height:100%; object-fit:cover; }
+
+.ui { position:fixed; bottom:0; left:0; right:0; padding:12px; background:rgba(0,0,0,0.4); backdrop-filter:blur(10px); }
+
+.btn { padding:10px; border-radius:12px; color:white; font-size:12px; }
+
+.badge { padding:4px 8px; border-radius:999px; font-size:11px; background:rgba(255,255,255,0.15); color:white; }
+
+#box {
+  position:absolute;
+  border:2px solid #00ff88;
+  border-radius:10px;
+  pointer-events:none;
+}
+</style>
+</head>
+
+<body>
+
+<video id="video" autoplay playsinline></video>
+<canvas id="overlay"></canvas>
+<div id="box"></div>
+
+<div class="ui flex flex-col gap-2">
+
+  <div class="flex justify-between text-white text-xs">
+    <div>🍌 BANANACAM ULTRA AI</div>
+    <div id="status">INIT...</div>
+  </div>
+
+  <div class="flex gap-2 overflow-x-auto">
+    <button class="badge" onclick="setMode('normal')">Normal</button>
+    <button class="badge" onclick="setMode('hdr')">HDR AI</button>
+    <button class="badge" onclick="setMode('night')">Night AI</button>
+    <button class="badge" onclick="setMode('cinema')">Cinema</button>
+    <button class="badge" onclick="toggleAR()">AR Face</button>
+  </div>
+
+  <div class="flex justify-between items-center">
+    <button class="btn bg-red-600" onclick="flip()">Flip</button>
+    <button class="w-16 h-16 rounded-full border-4 border-white" onclick="capture()"></button>
+    <button class="btn bg-blue-600" onclick="toggleRec()">Rec</button>
+  </div>
+
+</div>
+
+<script>
+const video = document.getElementById("video");
+const canvas = document.getElementById("overlay");
+const ctx = canvas.getContext("2d");
+const box = document.getElementById("box");
+const status = document.getElementById("status");
+
+let stream;
+let facing = "environment";
+let mode = "normal";
+let arEnabled = false;
+
+let detector;
+let recording = false;
+let mediaRecorder;
+let chunks = [];
+
+/* CAMERA */
+async function start() {
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: facing },
+    audio: false
+  });
+  video.srcObject = stream;
+  status.innerText = "CAM READY";
+
+  video.onloadedmetadata = () => {
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+  };
+}
+start();
+
+/* FLIP */
+async function flip() {
+  facing = facing === "user" ? "environment" : "user";
+  stream.getTracks().forEach(t => t.stop());
+  await start();
+}
+
+/* MODE */
+function setMode(m) {
+  mode = m;
+}
+
+/* FILTER ENGINE */
+function applyFilter() {
+  let f = "none";
+
+  if (mode === "hdr") f = "contrast(1.3) saturate(1.3) brightness(1.1)";
+  if (mode === "cinema") f = "contrast(1.4) saturate(1.2)";
+  if (mode === "night") f = "brightness(0.6) contrast(1.5) blur(0.2px)";
+
+  video.style.filter = f;
+}
+
+/* AI MODE LOOP */
+async function loadAI() {
+  detector = await cocoSsd.load();
+  status.innerText = "AI READY";
+}
+loadAI();
+
+/* FACE MODEL */
+async function loadFace() {
+  await faceapi.nets.tinyFaceDetector.loadFromUri("https://cdn.jsdelivr.net/npm/face-api.js/models");
+}
+loadFace();
+
+/* DETECTION LOOP */
+async function loop() {
+  applyFilter();
+
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+  /* OBJECT DETECTION */
+  if (detector) {
+    const objects = await detector.detect(video);
+
+    if (objects.length > 0) {
+      const o = objects[0];
+      status.innerText = o.class;
+
+      ctx.strokeStyle = "#00ff88";
+      ctx.strokeRect(o.bbox[0], o.bbox[1], o.bbox[2], o.bbox[3]);
+    }
+  }
+
+  /* FACE DETECTION + AUTO FOCUS BOX */
+  if (arEnabled) {
+    const face = await faceapi.detectSingleFace(video, new faceapi.TinyFaceDetectorOptions());
+
+    if (face) {
+      const { x, y, width, height } = face.box;
+
+      box.style.left = x + "px";
+      box.style.top = y + "px";
+      box.style.width = width + "px";
+      box.style.height = height + "px";
+      box.style.display = "block";
+
+      /* AR emoji */
+      ctx.font = "40px Arial";
+      ctx.fillText("🍌", x + width/2, y - 10);
+    } else {
+      box.style.display = "none";
+    }
+  }
+
+  requestAnimationFrame(loop);
+}
+loop();
+
+/* AR TOGGLE */
+function toggleAR() {
+  arEnabled = !arEnabled;
+}
+
+/* CAPTURE (HDR STACK SIMULATION) */
+function capture() {
+  const out = document.createElement("canvas");
+  const c = out.getContext("2d");
+
+  out.width = video.videoWidth;
+  out.height = video.videoHeight;
+
+  /* fake multi-frame HDR */
+  for (let i = 0; i < 3; i++) {
+    c.globalAlpha = 0.4;
+    c.drawImage(video, 0, 0, out.width, out.height);
+  }
+
+  c.globalAlpha = 1;
+  c.filter = video.style.filter;
+  c.drawImage(out, 0, 0);
+
+  const link = document.createElement("a");
+  link.download = "bananacam_ultra.png";
+  link.href = out.toDataURL("image/png");
+  link.click();
+}
+
+/* VIDEO RECORDING */
+function toggleRec() {
+  if (!recording) {
+    chunks = [];
+    mediaRecorder = new MediaRecorder(stream);
+    mediaRecorder.ondataavailable = e => chunks.push(e.data);
+
+    mediaRecorder.onstop = () => {
+      const blob = new Blob(chunks, { type: "video/mp4" });
+      const url = URL.createObjectURL(blob);
+
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "bananacam.mp4";
+      a.click();
+    };
+
+    mediaRecorder.start();
+    recording = true;
+    status.innerText = "REC...";
+  } else {
+    mediaRecorder.stop();
+    recording = false;
+    status.innerText = "STOP";
+  }
+}
+</script>
+
+</body>
+</html>
